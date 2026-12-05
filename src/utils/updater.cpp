@@ -1,26 +1,17 @@
 #include "updater.h"
 
+#include <Windows.h>
+#include <shellapi.h>
+
 namespace updater
 {
-	void checkAsync()
-	{
-	}
-
-	Status status()
-	{
-		return Status::Idle;
-	}
-
-	std::string statusLabel()
-	{
-		return std::string("v") + kModVersion;
-	}
-
-	void openReleasesPage()
-	{
-	}
-
 	void openGithubPage()
 	{
+		ShellExecuteA(nullptr, "open", kGithubProfile, nullptr, nullptr, SW_SHOWNORMAL);
+	}
+
+	void openNexusPage()
+	{
+		ShellExecuteA(nullptr, "open", kNexusModPage, nullptr, nullptr, SW_SHOWNORMAL);
 	}
 }

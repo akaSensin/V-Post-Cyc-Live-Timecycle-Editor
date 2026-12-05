@@ -122,6 +122,18 @@ namespace
 		return (uint8_t*)mbi.BaseAddress + mbi.RegionSize >= (uint8_t*)p + n;
 	}
 
+	bool canWrite(const void* p, size_t n)
+	{
+		if (!p) return false;
+		MEMORY_BASIC_INFORMATION mbi{};
+		if (!VirtualQuery(p, &mbi, sizeof(mbi))) return false;
+		if (mbi.State != MEM_COMMIT) return false;
+		if (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) return false;
+		constexpr DWORD kWriteMask = PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+		if ((mbi.Protect & kWriteMask) == 0) return false;
+		return (uint8_t*)mbi.BaseAddress + mbi.RegionSize >= (uint8_t*)p + n;
+	}
+
 #pragma pack(push, 1)
 	struct AtArrayRaw { uint64_t ptr; uint16_t count; uint16_t cap; uint32_t pad; };
 	struct TcModData  { int32_t index; float v1; float v2; };
@@ -144,6 +156,49 @@ namespace
 		if (*(uint32_t*)(tail + kNameHashOff) != wantTailHash) return false;
 		if (tailOut) *tailOut = tail;
 		return true;
+	}
+
+	bool probeSingleVar(const std::string& name)
+	{
+		void* tc     = (void*)game::addr_g_timeCycle;
+		auto  load   = (ModFn)game::addr_LoadModifierFile;
+		auto  revert = (ModFn)game::addr_RevertModifierFile;
+		auto  finish = (FinishFn)game::addr_FinishModifierLoad;
+
+		const std::string path = (fs::path(Config::get().moduleDir) / "tce_probe_tmp.xml").string();
+		{
+			std::ofstream o(path, std::ios::binary | std::ios::trunc);
+			if (!o) return false;
+			o << "<?xml version='1.0' encoding='UTF-8'?>\n"
+			     "<timecycle_modifier_data version=\"1.000000\">\n"
+			     "  <modifier name=\"tceprobe\" numMods=\"1\" userFlags=\"0\">\n"
+			     "    <" << name << ">0.5 0.5</" << name << ">\n"
+			     "  </modifier>\n</timecycle_modifier_data>\n";
+		}
+
+		load(tc, path.c_str());
+		finish(tc);
+
+		bool ok = false;
+		uintptr_t probeMod = 0;
+		if (g_modArrayAddr && validModArrayAt(g_modArrayAddr, joaat("tceprobe"), &probeMod))
+		{
+			if (canRead((void*)probeMod, sizeof(AtArrayRaw)))
+			{
+				AtArrayRaw md = *(AtArrayRaw*)probeMod;
+				if (md.count == 1 && canRead((void*)md.ptr, sizeof(TcModData)))
+				{
+					const auto* e = (const TcModData*)md.ptr;
+					g_varIds[name] = e[0].index;
+					ok = true;
+				}
+			}
+		}
+
+		revert(tc, path.c_str());
+		finish(tc);
+		DeleteFileA(path.c_str());
+		return ok;
 	}
 
 	bool probeVars(const std::vector<std::string>& names)
@@ -196,7 +251,8 @@ namespace
 		}
 
 		bool ok = false;
-		if (probeMod)
+		std::vector<std::string> missed;
+		if (probeMod && canRead((void*)probeMod, sizeof(AtArrayRaw)))
 		{
 			AtArrayRaw md = *(AtArrayRaw*)probeMod;
 			if (md.count > 0 && md.count <= names.size() && canRead((void*)md.ptr, md.count * sizeof(TcModData)))
@@ -218,6 +274,10 @@ namespace
 						g_varIds[names[k]] = ids[k];
 						ok = true;
 					}
+					else
+					{
+						missed.push_back(names[k]);
+					}
 				}
 			}
 		}
@@ -225,6 +285,13 @@ namespace
 		revert(tc, path.c_str());
 		finish(tc);
 		DeleteFileA(path.c_str());
+
+		// Fallback for range-limited/clamped variables: probe each missed variable alone
+		for (const auto& m : missed)
+		{
+			if (probeSingleVar(m))
+				ok = true;
+		}
 		return ok;
 	}
 
@@ -261,13 +328,25 @@ namespace
 		for (const auto& p : patches)
 		{
 			auto idIt = g_varIds.find(p.var);
-			if (idIt == g_varIds.end()) continue;
+			if (idIt == g_varIds.end() || idIt->second < 0) continue;
 
 			auto modIt = modByHash.find(joaat(p.modifier));
 			if (modIt == modByHash.end()) continue;
 
+			if (!canRead((void*)modIt->second, sizeof(AtArrayRaw))) continue;
 			AtArrayRaw md = *(AtArrayRaw*)modIt->second;
-			if (!md.ptr || !canRead((void*)md.ptr, md.count * sizeof(TcModData))) continue;
+			if (!md.ptr || md.count == 0 || md.count > md.cap || md.cap > 4096) continue;
+			const size_t byteLen = (size_t)md.count * sizeof(TcModData);
+			if (!canRead((void*)md.ptr, byteLen)) continue;
+
+			bool needRestore = false;
+			DWORD oldProt = 0;
+			if (!canWrite((void*)md.ptr, byteLen))
+			{
+				if (!VirtualProtect((void*)md.ptr, byteLen, PAGE_READWRITE, &oldProt))
+					continue;
+				needRestore = true;
+			}
 
 			auto* e = (TcModData*)md.ptr;
 			for (uint32_t i = 0; i < md.count; ++i)
@@ -278,6 +357,12 @@ namespace
 					e[i].v2 = p.v2;
 					break;
 				}
+			}
+
+			if (needRestore)
+			{
+				DWORD dummy = 0;
+				VirtualProtect((void*)md.ptr, byteLen, oldProt, &dummy);
 			}
 		}
 	}
@@ -290,6 +375,9 @@ namespace
 		if ((kinds & RK_Cycles) && game::addr_TimeCycle_Init && game::addr_g_timeCycle)
 		{
 			((InitFn)game::addr_TimeCycle_Init)((void*)game::addr_g_timeCycle, 4);
+			// Re-initialization may rebuild/reorder modifier arrays and variable IDs
+			g_modArrayAddr = 0;
+			g_varIds.clear();
 		}
 
 		if (kinds & RK_Mods)
@@ -336,6 +424,8 @@ namespace tc_engine
 	{
 		g_cycleDocs.clear();
 		g_modDocs.clear();
+		g_modArrayAddr = 0;
+		g_varIds.clear();
 
 		std::error_code ec;
 		fs::path tcDir(Config::get().timecycleDir);
@@ -384,6 +474,7 @@ namespace tc_engine
 	const char* weatherNameForFilename(const std::string& filename)
 	{
 		std::string low = toLower(filename);
+		if (low == "w_blizzard.xml")      return "BLIZZARD";
 		if (low == "w_clear.xml")         return "CLEAR";
 		if (low == "w_clearing.xml")      return "CLEARING";
 		if (low == "w_clouds.xml")        return "CLOUDS";
@@ -395,7 +486,9 @@ namespace tc_engine
 		if (low == "w_rain.xml")          return "RAIN";
 		if (low == "w_rainhalloween.xml") return "RAIN_HALLOWEEN";
 		if (low == "w_smog.xml")          return "SMOG";
+		if (low == "w_snow.xml")          return "SNOW";
 		if (low == "w_snowhalloween.xml") return "SNOW_HALLOWEEN";
+		if (low == "w_snowlight.xml")     return "SNOWLIGHT";
 		if (low == "w_thunder.xml")       return "THUNDER";
 		if (low == "w_xmas.xml")          return "XMAS";
 		return nullptr;
@@ -498,7 +591,16 @@ namespace tc_engine
 	void discardAllLive()
 	{
 		std::error_code ec;
-		fs::remove_all(Config::get().liveDir, ec);
+		fs::path liveP = fs::path(Config::get().liveDir).lexically_normal();
+		fs::path tcP   = fs::path(Config::get().timecycleDir).lexically_normal();
+		if (!liveP.empty() && liveP.filename() == "_live" && liveP.parent_path() == tcP)
+		{
+			fs::remove_all(liveP, ec);
+		}
+		else
+		{
+			logger::write("warn", "discardAllLive: refused unsafe remove_all('%s')", liveP.string().c_str());
+		}
 		for (auto& d : g_cycleDocs) d.resetAll();
 		for (auto& d : g_modDocs)
 		{

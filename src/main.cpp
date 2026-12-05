@@ -8,33 +8,35 @@
 #include <main.h>
 #include <Windows.h>
 #include <filesystem>
-#include <mutex>
 
 namespace
 {
-	std::once_flag g_initOnce;
-	void (*origGetSystemTimeAsFileTime)(LPFILETIME) = nullptr;
-
-	void WINAPI hkGetSystemTimeAsFileTime(LPFILETIME lpSystemTimeAsFileTime)
-	{
-		std::call_once(g_initOnce, []()
-		{
-			if (!game::isSupportedGame())
-			{
-				logger::write("info", "Unsupported exe '%s' - hooks dormant", game::exeName());
-			}
-			else
-			{
-				game::resolve();
-				tc_engine::installHooks();
-			}
-		});
-		origGetSystemTimeAsFileTime(lpSystemTimeAsFileTime);
-	}
+	HMODULE g_selfModule = nullptr;
 
 	void ScriptMain()
 	{
+		Config::get().load(g_selfModule);
+		logger::init((std::filesystem::path(Config::get().moduleDir) / "TimecycleEditor.log").string());
+		logger::write("info", "TimecycleEditor initialized (toggleKey=%s, vk=0x%X)",
+			Config::get().toggleKeyLabel.c_str(), Config::get().toggleKey);
+
+		memory::init();
+		if (!game::isSupportedGame())
+		{
+			logger::write("info", "Unsupported exe '%s' - hooks dormant", game::exeName());
+		}
+		else
+		{
+			game::resolve();
+			tc_engine::installHooks();
+		}
+
 		tc_engine::loadDocuments();
+		if (Config::get().redirectFromFolder && tc_engine::isHookReady() && !tc_engine::cycleDocs().empty())
+		{
+			tc_engine::requestFullCycleReload();
+		}
+
 		while (true)
 		{
 			ui_menu::tick();
@@ -48,19 +50,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID reserved)
 	if (reason == DLL_PROCESS_ATTACH)
 	{
 		DisableThreadLibraryCalls(hModule);
-
-		Config::get().load(hModule);
-		logger::init((std::filesystem::path(Config::get().moduleDir) / "TimecycleEditor.log").string());
-		logger::write("info", "TimecycleEditor attached (toggleKey=%s, vk=0x%X)",
-			Config::get().toggleKeyLabel.c_str(), Config::get().toggleKey);
-
-		memory::init();
-		if (!memory::HookApi(L"kernel32.dll", "GetSystemTimeAsFileTime",
-			(PVOID)hkGetSystemTimeAsFileTime, (PVOID*)&origGetSystemTimeAsFileTime))
-		{
-			logger::write("warn", "GetSystemTimeAsFileTime hook failed (%lu)", GetLastError());
-		}
-
+		g_selfModule = hModule;
 		scriptRegister(hModule, ScriptMain);
 		keyboardHandlerRegister(ui_menu::onKeyMessage);
 	}

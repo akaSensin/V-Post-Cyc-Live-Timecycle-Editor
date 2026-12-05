@@ -34,18 +34,24 @@ namespace
 
 	float parseFloat(const std::string& v, float def)
 	{
-		if (v.empty()) return def;
+		std::string t = trim(v);
+		if (t.empty()) return def;
 		char* end = nullptr;
-		float res = std::strtof(v.c_str(), &end);
-		return (end != v.c_str()) ? res : def;
+		float res = std::strtof(t.c_str(), &end);
+		if (end == t.c_str()) return def;
+		while (*end && std::isspace((unsigned char)*end)) ++end;
+		return (*end == '\0') ? res : def;
 	}
 
 	int parseInt(const std::string& v, int def)
 	{
-		if (v.empty()) return def;
+		std::string t = trim(v);
+		if (t.empty()) return def;
 		char* end = nullptr;
-		long res = std::strtol(v.c_str(), &end, 0);
-		return (end != v.c_str()) ? (int)res : def;
+		long res = std::strtol(t.c_str(), &end, 0);
+		if (end == t.c_str()) return def;
+		while (*end && std::isspace((unsigned char)*end)) ++end;
+		return (*end == '\0') ? (int)res : def;
 	}
 
 	std::string resolveDir(const std::string& baseDir, const std::string& val)
@@ -191,7 +197,8 @@ bool Config::save() const
 		"AccentR = " << accentR << "\n"
 		"AccentG = " << accentG << "\n"
 		"AccentB = " << accentB << "\n"
-		"BgAlpha = " << bgAlpha << "\n";
+		"BgAlpha = " << bgAlpha << "\n"
+		"ShowDescriptions = " << (showDescriptions ? "true" : "false") << "\n";
 	return (bool)out;
 }
 
@@ -214,13 +221,16 @@ void Config::load(HMODULE selfModule)
 		std::string line;
 		while (std::getline(in, line))
 		{
-			// Strip inline comments only if preceded by whitespace (or at line start)
-			for (size_t hp = line.find('#'); hp != std::string::npos; hp = line.find('#', hp + 1))
+			// Strip inline '#' or ';' comments only if preceded by whitespace (or at line start)
+			for (size_t hp = 0; hp < line.size(); ++hp)
 			{
-				if (hp == 0 || std::isspace((unsigned char)line[hp - 1]))
+				if (line[hp] == '#' || line[hp] == ';')
 				{
-					line.resize(hp);
-					break;
+					if (hp == 0 || std::isspace((unsigned char)line[hp - 1]))
+					{
+						line.resize(hp);
+						break;
+					}
 				}
 			}
 			std::string t = trim(line);
@@ -247,6 +257,7 @@ void Config::load(HMODULE selfModule)
 			else if (key == "ACCENTG")            accentG     = std::clamp(parseInt(val, accentG), 0, 255);
 			else if (key == "ACCENTB")            accentB     = std::clamp(parseInt(val, accentB), 0, 255);
 			else if (key == "BGALPHA")            bgAlpha     = std::clamp(parseInt(val, bgAlpha), 120, 255);
+			else if (key == "SHOWDESCRIPTIONS")   showDescriptions = parseBool(val, showDescriptions);
 		}
 	}
 

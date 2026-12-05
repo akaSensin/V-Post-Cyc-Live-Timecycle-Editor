@@ -1,6 +1,7 @@
 #include "xml_doc.h"
 #include "../utils/log.h"
 
+#include <Windows.h>
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
@@ -28,11 +29,80 @@ namespace
 	bool writeFileBytes(const std::string& path, const std::string& data)
 	{
 		std::error_code ec;
-		fs::create_directories(fs::path(path).parent_path(), ec);
-		std::ofstream out(path, std::ios::binary | std::ios::trunc);
-		if (!out) return false;
-		out.write(data.data(), (std::streamsize)data.size());
-		return (bool)out;
+		fs::path targetPath(path);
+		if (!targetPath.parent_path().empty())
+		{
+			fs::create_directories(targetPath.parent_path(), ec);
+			if (ec)
+			{
+				logger::write("error", "writeFileBytes: create_directories('%s') failed: %s",
+					targetPath.parent_path().string().c_str(), ec.message().c_str());
+				return false;
+			}
+		}
+
+		std::string tmpPath = path + ".tce_tmp";
+		{
+			std::ofstream out(tmpPath, std::ios::binary | std::ios::trunc);
+			if (!out) return false;
+			if (!data.empty())
+				out.write(data.data(), (std::streamsize)data.size());
+			out.flush();
+			if (!out.good())
+			{
+				out.close();
+				fs::remove(tmpPath, ec);
+				return false;
+			}
+		}
+
+		if (!MoveFileExA(tmpPath.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+		{
+			logger::write("error", "writeFileBytes: MoveFileExA('%s' -> '%s') failed (%lu)",
+				tmpPath.c_str(), path.c_str(), GetLastError());
+			fs::remove(tmpPath, ec);
+			return false;
+		}
+		return true;
+	}
+
+	std::string decodeXmlEntities(std::string s)
+	{
+		auto replaceAll = [&](const char* from, const char* to) {
+			size_t pos = 0;
+			size_t flen = std::strlen(from);
+			size_t tlen = std::strlen(to);
+			while ((pos = s.find(from, pos)) != std::string::npos)
+			{
+				s.replace(pos, flen, to);
+				pos += tlen;
+			}
+		};
+		replaceAll("&lt;", "<");
+		replaceAll("&gt;", ">");
+		replaceAll("&quot;", "\"");
+		replaceAll("&apos;", "'");
+		replaceAll("&amp;", "&");
+		return s;
+	}
+
+	size_t findTagClose(const std::string& raw, size_t start)
+	{
+		char quote = 0;
+		for (size_t i = start; i < raw.size(); ++i)
+		{
+			char c = raw[i];
+			if (quote)
+			{
+				if (c == quote) quote = 0;
+			}
+			else
+			{
+				if (c == '"' || c == '\'') quote = c;
+				else if (c == '>') return i;
+			}
+		}
+		return std::string::npos;
 	}
 
 	std::string extractAttr(const std::string& tagBody, const char* attrName)
@@ -53,7 +123,7 @@ namespace
 		if (q != '"' && q != '\'') return {};
 		size_t close = tagBody.find(q, pos + 1);
 		if (close == std::string::npos) return {};
-		return tagBody.substr(pos + 1, close - (pos + 1));
+		return decodeXmlEntities(tagBody.substr(pos + 1, close - (pos + 1)));
 	}
 
 	bool parseFloats(const char* begin, const char* end, std::vector<float>& out)
@@ -121,20 +191,36 @@ bool XmlDoc::load(const std::string& path)
 			i = (endC == std::string::npos) ? n : endC + 3;
 			continue;
 		}
+		if (lt + 8 < n && raw.compare(lt, 9, "<![CDATA[") == 0)
+		{
+			size_t endCd = raw.find("]]>", lt + 9);
+			i = (endCd == std::string::npos) ? n : endCd + 3;
+			continue;
+		}
 		if (lt + 1 < n && (raw[lt + 1] == '?' || raw[lt + 1] == '!'))
 		{
-			size_t gt = raw.find('>', lt + 2);
+			size_t gt = findTagClose(raw, lt + 2);
 			i = (gt == std::string::npos) ? n : gt + 1;
 			continue;
 		}
 
-		size_t gt = raw.find('>', lt + 1);
+		size_t gt = findTagClose(raw, lt + 1);
 		if (gt == std::string::npos) break;
 
 		if (lt + 1 < n && raw[lt + 1] == '/')
 		{
-			// Closing tag
-			if (!stack.empty()) stack.pop_back();
+			// Closing tag: pop back to matching tag name if present
+			std::string closeName = raw.substr(lt + 2, gt - (lt + 2));
+			while (!closeName.empty() && std::isspace((unsigned char)closeName.back()))
+				closeName.pop_back();
+			for (size_t s = stack.size(); s > 0; --s)
+			{
+				if (stack[s - 1].first == closeName)
+				{
+					stack.resize(s - 1);
+					break;
+				}
+			}
 			i = gt + 1;
 			continue;
 		}
@@ -152,60 +238,87 @@ bool XmlDoc::load(const std::string& path)
 			continue;
 		}
 
-		// Check if leaf element (no '<' before matching '</tagName>')
+		// Check if leaf element (allowing inline <!-- comments --> before </tagName>)
 		size_t contentStart = gt + 1;
-		size_t nextLt = raw.find('<', contentStart);
-		if (nextLt != std::string::npos && nextLt + 2 < n && raw[nextLt + 1] == '/')
+		size_t scanPos = contentStart;
+		std::string leafText;
+		bool isLeaf = false;
+		size_t closeGt = std::string::npos;
+		size_t leafContentEnd = contentStart;
+		while (scanPos < n)
 		{
-			size_t closeGt = raw.find('>', nextLt + 2);
-			if (closeGt != std::string::npos)
+			size_t nextLt = raw.find('<', scanPos);
+			if (nextLt == std::string::npos) break;
+			if (nextLt + 3 < n && raw.compare(nextLt, 4, "<!--") == 0)
 			{
-				std::string closeTag = raw.substr(nextLt + 2, closeGt - (nextLt + 2));
-				if (closeTag == tagName)
+				leafText.append(raw, scanPos, nextLt - scanPos);
+				size_t endC = raw.find("-->", nextLt + 4);
+				if (endC == std::string::npos) break;
+				scanPos = endC + 3;
+				continue;
+			}
+			if (nextLt + 2 < n && raw[nextLt + 1] == '/')
+			{
+				size_t cgt = raw.find('>', nextLt + 2);
+				if (cgt != std::string::npos)
 				{
-					std::vector<float> vals;
-					if (parseFloats(raw.data() + contentStart, raw.data() + nextLt, vals))
+					std::string closeTag = raw.substr(nextLt + 2, cgt - (nextLt + 2));
+					while (!closeTag.empty() && std::isspace((unsigned char)closeTag.back()))
+						closeTag.pop_back();
+					if (closeTag == tagName)
 					{
-						std::string grp;
-						for (auto it = stack.rbegin(); it != stack.rend(); ++it)
-						{
-							if (!it->second.empty())
-							{
-								grp = it->second;
-								break;
-							}
-						}
-						if (grp.empty()) grp = "DEFAULT";
-
-						auto gIt = groupMap.find(grp);
-						size_t gIdx;
-						if (gIt == groupMap.end())
-						{
-							gIdx = groups.size();
-							groupMap[grp] = gIdx;
-							groups.push_back({ grp, {} });
-						}
-						else
-						{
-							gIdx = gIt->second;
-						}
-
-						size_t rIdx = rows.size();
-						XmlRow r;
-						r.group  = grp;
-						r.name   = tagName;
-						r.values = vals;
-						r.orig   = std::move(vals);
-						r.begin  = contentStart;
-						r.end    = nextLt;
-						r.dirty  = false;
-						rows.push_back(std::move(r));
-						groups[gIdx].rowIndices.push_back(rIdx);
+						leafText.append(raw, scanPos, nextLt - scanPos);
+						leafContentEnd = nextLt;
+						closeGt = cgt;
+						isLeaf = true;
 					}
-					i = closeGt + 1;
-					continue;
 				}
 			}
+			break;
+		}
+		if (isLeaf)
+		{
+			std::vector<float> vals;
+			if (!leafText.empty() && parseFloats(leafText.data(), leafText.data() + leafText.size(), vals))
+			{
+				std::string grp;
+				for (auto it = stack.rbegin(); it != stack.rend(); ++it)
+				{
+					if (!it->second.empty())
+					{
+						grp = it->second;
+						break;
+					}
+				}
+				if (grp.empty()) grp = "DEFAULT";
+
+				auto gIt = groupMap.find(grp);
+				size_t gIdx;
+				if (gIt == groupMap.end())
+				{
+					gIdx = groups.size();
+					groupMap[grp] = gIdx;
+					groups.push_back({ grp, {} });
+				}
+				else
+				{
+					gIdx = gIt->second;
+				}
+
+				size_t rIdx = rows.size();
+				XmlRow r;
+				r.group  = grp;
+				r.name   = tagName;
+				r.values = vals;
+				r.orig   = std::move(vals);
+				r.begin  = contentStart;
+				r.end    = leafContentEnd;
+				r.dirty  = false;
+				rows.push_back(std::move(r));
+				groups[gIdx].rowIndices.push_back(rIdx);
+			}
+			i = closeGt + 1;
+			continue;
 		}
 
 		// Container tag
@@ -279,18 +392,55 @@ bool XmlDoc::saveWithBackup(const std::string& backupDir)
 {
 	std::error_code ec;
 	fs::create_directories(backupDir, ec);
+	if (ec)
+	{
+		logger::write("error", "Save aborted: failed to create backup dir '%s' (%s)",
+			backupDir.c_str(), ec.message().c_str());
+		return false;
+	}
 
 	fs::path origBak = fs::path(backupDir) / (filename + ".orig");
-	if (!fs::exists(origBak, ec) && fs::exists(sourcePath, ec))
-		fs::copy_file(sourcePath, origBak, fs::copy_options::none, ec);
+	if (!fs::exists(origBak, ec) && !ec && fs::exists(sourcePath, ec) && !ec)
+	{
+		if (!fs::copy_file(sourcePath, origBak, fs::copy_options::none, ec) || ec)
+		{
+			logger::write("error", "Save aborted: failed to create .orig backup '%s' (%s)",
+				origBak.string().c_str(), ec.message().c_str());
+			return false;
+		}
+	}
 
 	// Rolling .bak1 .. .bak3
 	fs::path b3 = fs::path(backupDir) / (filename + ".bak3");
 	fs::path b2 = fs::path(backupDir) / (filename + ".bak2");
 	fs::path b1 = fs::path(backupDir) / (filename + ".bak1");
-	if (fs::exists(b2, ec)) fs::copy_file(b2, b3, fs::copy_options::overwrite_existing, ec);
-	if (fs::exists(b1, ec)) fs::copy_file(b1, b2, fs::copy_options::overwrite_existing, ec);
-	if (fs::exists(sourcePath, ec)) fs::copy_file(sourcePath, b1, fs::copy_options::overwrite_existing, ec);
+	if (fs::exists(b2, ec) && !ec)
+	{
+		fs::copy_file(b2, b3, fs::copy_options::overwrite_existing, ec);
+		if (ec)
+		{
+			logger::write("error", "Save aborted: failed to rotate .bak3 (%s)", ec.message().c_str());
+			return false;
+		}
+	}
+	if (fs::exists(b1, ec) && !ec)
+	{
+		fs::copy_file(b1, b2, fs::copy_options::overwrite_existing, ec);
+		if (ec)
+		{
+			logger::write("error", "Save aborted: failed to rotate .bak2 (%s)", ec.message().c_str());
+			return false;
+		}
+	}
+	if (fs::exists(sourcePath, ec) && !ec)
+	{
+		if (!fs::copy_file(sourcePath, b1, fs::copy_options::overwrite_existing, ec) || ec)
+		{
+			logger::write("error", "Save aborted: failed to create .bak1 '%s' (%s)",
+				b1.string().c_str(), ec.message().c_str());
+			return false;
+		}
+	}
 
 	std::string text = renderModifiedText();
 	if (!writeFileBytes(sourcePath, text))

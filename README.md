@@ -1,8 +1,10 @@
-# V Post Cyc - Live Timecycle Editor
+# V Post Cyc - Live Timecycle Editor (v1.1.0)
 
 An in-game, real-time timecycle editor for GTA V (Legacy and Enhanced), built as an ASI plugin for ScriptHookV.
 
-Edit fog, colors, lighting, reflections, metal shininess, sky, post-processing and more from an in-game menu, see the result instantly, then export or save your XML files.
+Made by sensin or akasensin on GitHub ([bio.site/Sensin.mod](https://bio.site/Sensin.mod)).
+
+Edit fog, colors, lighting, reflections, metal shininess, sky, god rays, post-processing and more from an in-game menu, see the result instantly, then export or save your XML files.
 
 ![Screenshot](Screenshot_2026-11-19_21-37-20.png)
 
@@ -10,15 +12,18 @@ Edit fog, colors, lighting, reflections, metal shininess, sky, post-processing a
 
 - **Live editing** of every weather cycle file (`w_*.xml`) across both regions (`GLOBAL`, `URBAN`) and all 13 time-of-day keyframes.
 - **Live editing** of timecycle modifier files (`timecycle_mods_*.xml`), patched in-place in game memory.
-- **Quick Edit**: jump straight to the active weather at the current hour.
-- **Categories**: Fog & Haze, Metals & Reflections, Lighting & Colors, Sky & Clouds, PostFX & Tone Mapping, Water/Heat/Particles, Shadows/LOD/Misc.
+- **Quick Edit & Region Switch**: jump straight to the active weather at the current hour and switch between `GLOBAL` and `URBAN` in-place.
+- **12 Domain Categories + Modified Only**: Sun, Moon & Lighting; God Rays & Volumetrics; Fog & Atmospheric Haze; Sky, Stars & Clouds; Reflections & Specular; Tone Mapping & Color; DOF, Blur & Lens FX; Water, Rain & Particles; Heat Haze & Night Vision; Shadows, SSAO & Coronas; LOD, Clipping & Occlusion; plus `Modified Only` and `All Variables`.
+- **Variable & Modifier Search**: filter any cycle or modifier list by name using the in-game keyboard.
+- **Modified Changes Review**: inspect, jump to, or reset any edited variable across all loaded files from one screen.
+- **Description & Inspector Panel**: toggleable bottom panel explaining every menu function and timecycle variable, with typical ranges, `Orig` vs `Current` deltas, `[v1]`/`[v2]` roles, and combined RGB color swatches.
 - **Per-variable reset**: restore any single value (or a whole variable across all hours) to its original value.
 - **Edit all 13 hours together** or one keyframe at a time.
 - **Modifier preview** with adjustable strength.
 - **World controls & indicators**: displays the current active weather type in the main menu, cycle list, and weather list; lock time, lock current weather, auto-sync & lock game time to the edited keyframe slot, and clear active modifiers.
 - **UI theme & colors**: choose accent color presets or custom RGB + panel opacity in-game (`Editor Settings -> UI Theme & Colors`) and save to `.ini`.
-- **Update checker**: check GitHub for newer releases and open the latest releases or GitHub profile page from `Editor Settings`.
-- **Non-destructive**: live edits go to a cache folder. Your original files are only changed when you choose **Save** (with automatic backups). **Export** writes to a separate folder.
+- **Mod update links**: open the Nexus Mods page or GitHub profile in your default browser from `Editor Settings`.
+- **Non-destructive & atomic**: live edits go to `_live/`. Original files are only changed when you choose **Save** (atomic write after verified backups in `timecycle/backup/`). **Export** writes to a separate folder.
 - **Configurable** toggle key, steps, colors, and UI layout through an `.ini` file.
 
 ## Requirements
@@ -77,6 +82,7 @@ AccentR = 56
 AccentG = 189
 AccentB = 248
 BgAlpha = 238
+ShowDescriptions = true
 ```
 
 ## Save vs Export

@@ -56,16 +56,17 @@ public:
 
 	static bool HookApi(const wchar_t* module, const char* funcName, PVOID pNewFunc, PVOID* pOldFunc)
 	{
-		auto st = MH_CreateHookApi(module, funcName, pNewFunc, pOldFunc);
+		PVOID targetAddr = nullptr;
+		auto st = MH_CreateHookApiEx(module, funcName, pNewFunc, pOldFunc, &targetAddr);
 		if (st != MH_OK)
 		{
-			logger::write("error", "MH_CreateHookApi(%s) failed: %d", funcName, (int)st);
+			logger::write("error", "MH_CreateHookApiEx(%s) failed: %d", funcName, (int)st);
 			return false;
 		}
-		st = MH_EnableHook(MH_ALL_HOOKS);
+		st = MH_EnableHook(targetAddr);
 		if (st != MH_OK)
 		{
-			logger::write("error", "MH_EnableHook failed: %d", (int)st);
+			logger::write("error", "MH_EnableHook(%p) failed: %d", targetAddr, (int)st);
 			return false;
 		}
 		return true;

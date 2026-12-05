@@ -36,6 +36,7 @@ target_link_directories(TimecycleEditor PRIVATE
 target_link_libraries(TimecycleEditor PRIVATE
     minhook
     ScriptHookV
+    shell32
 )
 
 target_compile_definitions(TimecycleEditor PRIVATE

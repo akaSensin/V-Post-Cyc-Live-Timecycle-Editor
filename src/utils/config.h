@@ -30,6 +30,7 @@ struct Config
 	int         accentG         = 189;
 	int         accentB         = 248;
 	int         bgAlpha         = 238;
+	bool        showDescriptions = true;
 
 	static Config& get();
 	void load(HMODULE selfModule);
